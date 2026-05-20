@@ -1,41 +1,65 @@
-flowchart TD
-    A[开始：接收参数<br>租户ID、时间参数] --> B{解析时间区间}
-    
-    B -->|不传| C1[同步今天修改的部门]
-    B -->|传天数如7| C2[同步近7天]
-    B -->|传日期如2025-01-01| C3[从这天开始]
-    B -->|传区间如A,B| C4[同步区间内部门]
-    
-    C1 --> D[调用OA登录接口获取Token]
-    C2 --> D
-    C3 --> D
-    C4 --> D
-    
-    D --> E[拉取OA全量部门列表]
-    E --> F[按updateTime + 时间区间过滤]
-    F --> G[加载本地现有部门<br>构建Map<部门ID, 部门对象>]
-    
-    G --> H{遍历OA过滤后部门}
-    
-    H -->|本地无此部门| I[新增部门]
-    I --> J[自动创建岗位+绑定角色]
-    J --> K[插入部门表]
-    K --> H
-    
-    H -->|本地已有部门| L[对比信息是否有变化]
-    L -->|有变化| M[更新名称/父部门/地址等]
-    M --> N{部门在OA存在<br>但本地被禁用?}
-    N -->|是| O[自动重新启用]
-    O --> H
-    N -->|否| H
-    
-    L -->|无变化| H
-    
-    H -->|遍历结束| P[清理：检查本地未匹配部门]
-    P --> Q{OA中不存在该部门?}
-    Q -->|是| R[本地部门状态→停用]
-    R --> P
-    Q -->|否| P
-    
-    P --> S[打印同步统计日志<br>新增数 / 更新数 / 停用数]
-    S --> T[结束]
+​    
+    flowchart TD
+        Start[开始：定时/手动触发同步] --> ValidateTenant[校验租户ID是否合法]
+        ValidateTenant --> ParseTime{解析时间范围}
+        
+        ParseTime -->|不传参| T1[同步今天修改的人员]
+        ParseTime -->|传数字如7| T2[同步近7天]
+        ParseTime -->|传日期如2025-05-01| T3[同步5月1日至今]
+        ParseTime -->|传区间如A,B| T4[同步区间内人员]
+        
+        T1 --> GetToken[调用OA登录接口获取Token]
+        T2 --> GetToken
+        T3 --> GetToken
+        T4 --> GetToken
+        
+        GetToken -->|失败| Error[报错退出]
+        GetToken -->|成功| PullAll[拉取OA全量人员<br>含离职/停用]
+        
+        PullAll --> BuildOaIdSet[收集OA所有有效用户ID<br>用于后续停用判断]
+        BuildOaIdSet --> FilterByTime[按updateTime + 时间区间过滤<br>只同步变过的人]
+        
+        FilterByTime --> LoadLocal[加载本地现有用户<br>构建Map<用户ID, 用户对象>]
+        LoadLocal --> LoopStart{遍历过滤后的人员}
+        
+        LoopStart -->|每个人员| FindLocal{查找本地用户}
+        
+        FindLocal -->|优先按OA用户ID匹配| MatchRule1
+        FindLocal -->|找不到则按登录名匹配| MatchRule2
+        
+        MatchRule1 --> CheckExist{本地是否存在?}
+        MatchRule2 --> CheckExist
+        
+        CheckExist -->|不存在| CreateUser[新增用户]
+        CreateUser --> SetPwd[赋初始密码]
+        SetPwd --> SetStatus1[状态跟随OA<br>isValid=true启用/false停用]
+        SetStatus1 --> FindPost[找到部门下的普通员工岗位]
+        FindPost --> BindPost1[绑定岗位<br>先删旧再插新]
+        BindPost1 --> LoopStart
+        
+        CheckExist -->|已存在| UpdateUser[更新用户信息]
+        UpdateUser --> UpdateFields[更新：姓名/工号/部门<br>登录名/状态]
+        UpdateFields --> KeepPwd[不更新密码<br>安全保护]
+        KeepPwd --> CheckWhitelist{是否白名单用户<br>kjfzb/shenji?}
+        CheckWhitelist -->|是| ForceEnable[强制设为启用]
+        CheckWhitelist -->|否| FollowOA[状态跟随OA]
+        ForceEnable --> RebindPost[重新绑定岗位<br>先删旧再插新]
+        FollowOA --> RebindPost
+        RebindPost --> LoopStart
+        
+        LoopStart -->|遍历结束| CleanupLoop{遍历本地所有用户}
+        
+        CleanupLoop -->|每个本地用户| InOaSet{OA有效用户ID集合中<br>是否存在该用户?}
+        InOaSet -->|不存在| DisableUser[本地用户状态→停用]
+        DisableUser --> CleanupLoop
+        InOaSet -->|存在| KeepUser[保持原状态]
+        KeepUser --> CleanupLoop
+        
+        CleanupLoop -->|遍历结束| LogResult[输出同步日志]
+        LogResult --> LogDetails[新增数 / 更新数 / 停用数 / 耗时]
+        LogDetails --> End[结束]
+        
+        style CreateUser fill:#e8f5e9
+        style DisableUser fill:#ffebee
+        style KeepPwd fill:#fff3e0
+        style ForceEnable fill:#e3f2fd
